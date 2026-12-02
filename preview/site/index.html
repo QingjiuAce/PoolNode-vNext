@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PoolNode vNext Preview</title>
+<style>
+    :root {
+        color-scheme: light dark;
+        --bg: #f6f6f7;
+        --surface: #ffffff;
+        --border: #e3e3e6;
+        --text: #1d1d20;
+        --muted: #6c6c76;
+        --accent: #2f6feb;
+        --accent-text: #ffffff;
+        --ok: #1a7f45;
+        --warn: #8a5b00;
+        --error: #b3261e;
+        --track: #ececef;
+    }
+
+    @media (prefers-color-scheme: dark) {
+        :root {
+            --bg: #16171a;
+            --surface: #1e1f23;
+            --border: #2e3034;
+            --text: #e6e6e9;
+            --muted: #9a9aa4;
+            --accent: #4b86f0;
+            --accent-text: #0b0c0e;
+            --ok: #58c98a;
+            --warn: #e0b153;
+            --error: #f2776c;
+            --track: #2a2c31;
+        }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+        margin: 0;
+        padding: 40px 20px 64px;
+        background: var(--bg);
+        color: var(--text);
+        font: 15px/1.55 system-ui, -apple-system, "Segoe UI", "Noto Sans SC", sans-serif;
+    }
+
+    main {
+        max-width: 720px;
+        margin: 0 auto;
+    }
+
+    header h1 {
+        margin: 0 0 6px;
+        font-size: 22px;
+        font-weight: 600;
+        letter-spacing: 0.2px;
+    }
+
+    header p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 13px;
+    }
+
+    .notice {
+        margin: 20px 0 0;
+        padding: 10px 12px;
+        border: 1px solid var(--border);
+        border-left: 3px solid var(--warn);
+        border-radius: 6px;
+        background: var(--surface);
+        color: var(--muted);
+        font-size: 13px;
+    }
+
+    #summary {
+        margin: 22px 0 12px;
+        color: var(--muted);
+        font-size: 13px;
+    }
+
+    .file {
+        padding: 16px 18px;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--surface);
+        margin-bottom: 12px;
+    }
+
+    .file-head { margin-bottom: 12px; }
+
+    .file-name {
+        margin: 0 0 2px;
+        font-size: 15px;
+        font-weight: 600;
+        word-break: break-all;
+    }
+
+    .file-meta {
+        margin: 0;
+        color: var(--muted);
+        font-size: 12px;
+        word-break: break-all;
+    }
+
+    .actions {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+    }
+
+    .btn {
+        appearance: none;
+        padding: 7px 16px;
+        border: 1px solid var(--border);
+        border-radius: 7px;
+        background: transparent;
+        color: var(--text);
+        font: inherit;
+        font-size: 13px;
+        text-decoration: none;
+        cursor: pointer;
+    }
+
+    .btn:hover:not(:disabled) { border-color: var(--muted); }
+
+    .btn:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+    }
+
+    .btn-primary {
+        border-color: transparent;
+        background: var(--accent);
+        color: var(--accent-text);
+    }
+
+    .btn-danger {
+        border-color: transparent;
+        background: var(--error);
+        color: var(--accent-text);
+    }
+
+    .panel {
+        margin-top: 16px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+    }
+
+    .bar {
+        height: 4px;
+        border-radius: 2px;
+        background: var(--track);
+        overflow: hidden;
+    }
+
+    .bar-fill {
+        width: 0;
+        height: 100%;
+        background: var(--accent);
+        transition: width 120ms linear;
+    }
+
+    .stats {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+        gap: 10px 16px;
+        margin: 12px 0 0;
+    }
+
+    .stat dt {
+        color: var(--muted);
+        font-size: 11px;
+        letter-spacing: 0.3px;
+    }
+
+    .stat dd {
+        margin: 1px 0 0;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .message {
+        margin: 12px 0 0;
+        font-size: 13px;
+        min-height: 0;
+    }
+
+    .message:empty { display: none; }
+
+    .message[data-kind="ok"] { color: var(--ok); }
+    .message[data-kind="warn"] { color: var(--warn); }
+    .message[data-kind="error"] { color: var(--error); }
+    .message[data-kind="muted"] { color: var(--muted); }
+
+    .empty {
+        color: var(--muted);
+        font-size: 13px;
+    }
+
+    footer {
+        margin-top: 28px;
+        color: var(--muted);
+        font-size: 12px;
+    }
+</style>
+<script src="vendor/sha256.min.js"></script>
+</head>
+<body>
+<main>
+    <header>
+        <h1>PoolNode vNext Preview</h1>
+        <p>单节点下载 · 单流 / 多流 · 失败自动回退 · 下载后 SHA-256 校验</p>
+    </header>
+
+    <p id="env-notice" class="notice" hidden></p>
+    <p id="summary"></p>
+    <section id="files"></section>
+
+    <footer>
+        多流默认 4 并发 × 4 MiB 分段。校验失败的临时文件不会提交。
+    </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

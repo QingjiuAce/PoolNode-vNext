@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PoolNode Preview — 引擎测试页</title>
+<script src="/vendor/sha256.min.js"></script>
+</head>
+<body>
+<pre id="out">harness ready</pre>
+<script type="module">
+// 引擎级测试页：直接调用 engine.js，用 OPFS 充当 File System Access 的目标句柄。
+// 只做测试用，不在生产部署里暴露（Nginx 配置会 404 掉 /tests/）。
+import { runDownload, planRanges, parseContentRange, DownloadError } from '/engine.js';
+
+const OPFS_ROOT = await navigator.storage.getDirectory();
+
+async function freshHandle(name, sentinelText) {
+    const handle = await OPFS_ROOT.getFileHandle(name, { create: true });
+    const writable = await handle.createWritable();
+    if (sentinelText) {
+        await writable.write(new TextEncoder().encode(sentinelText));
+    }
+    await writable.close();
+    return handle;
+}
+
+async function fileSha(file) {
+    const hasher = sha256.create();
+    const reader = file.stream().getReader();
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) {
+            break;
+        }
+        hasher.update(value);
+    }
+    return hasher.hex();
+}
+
+async function sinkVerify(file, expectedSha) {
+    const url = 'http://127.0.0.1:18090/verify?expect=' + encodeURIComponent(expectedSha || '') + '&size=' + file.size;
+    const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain' },
+        body: file,
+    });
+    return response.json();
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// 包一层写入流：统计 write/close/abort 次数，并支持
+//   failWriteAfter  写到第 N 字节后抛错（failFirstStreamOnly 时只让第一条写入流失败，用于验证回退）
+//   cancelOnWrite   在第 N 次 write 内部触发取消，然后正常返回（确定性复现 FINDING-001）
+//   failCloseAt     第 N 次 close 抛错
+//   closeDelayMs    close 前延迟，用于观察"正在提交"的 UI 状态
+function wrapHandle(inner, spec, hooks) {
+    return {
+        name: inner.name,
+        async createWritable() {
+            const stream = await inner.createWritable();
+            hooks.streamCalls += 1;
+            const streamIndex = hooks.streamCalls;
+            let written = 0;
+            return {
+                async write(chunk) {
+                    hooks.writeCalls += 1;
+                    if (spec.cancelOnWrite && hooks.writeCalls === spec.cancelOnWrite) {
+                        hooks.abort('cancelOnWrite');
+                    }
+                    if (spec.failWriteAfter !== undefined
+                        && (!spec.failFirstStreamOnly || streamIndex === 1)) {
+                        written += chunk.byteLength;
+                        if (written > spec.failWriteAfter) {
+                            throw new DOMException('injected write failure', 'QuotaExceededError');
+                        }
+                    }
+                    return stream.write(chunk);
+                },
+                async close() {
+                    hooks.closeCalls += 1;
+                    if (spec.closeDelayMs) {
+                        await sleep(spec.closeDelayMs);
+                    }
+                    if (spec.failCloseAt && hooks.closeCalls === spec.failCloseAt) {
+                        throw new DOMException('injected close failure', 'InvalidStateError');
+                    }
+                    return stream.close();
+                },
+                async abort() {
+                    hooks.abortCalls += 1;
+                    return stream.abort();
+                },
+            };
+        },
+        async getFile() { return inner.getFile(); },
+    };
+}
+
+window.__harness = {
+    planRanges,
+    parseContentRange,
+
+    async download(spec) {
+        const inner = await freshHandle(spec.handleName || ('h-' + Math.random().toString(16).slice(2)), spec.sentinel);
+        const controller = new AbortController();
+        const hooks = {
+            writeCalls: 0,
+            closeCalls: 0,
+            abortCalls: 0,
+            committingEvents: 0,
+            streamCalls: 0,
+            aborted: false,
+            abort(reason) {
+                hooks.aborted = true;
+                hooks.abortReason = reason;
+                controller.abort();
+            },
+        };
+        const handle = wrapHandle(inner, spec, hooks);
+
+        const events = [];
+        const started = performance.now();
+        const result = { ok: false, code: null, message: null };
+
+        try {
+            const answer = await runDownload({
+                url: spec.url,
+                fileHandle: handle,
+                size: spec.size,
+                sha256: spec.sha256,
+                mode: spec.mode || 'single',
+                signal: controller.signal,
+                chunkSize: spec.chunkSize,
+                maxConcurrent: spec.maxConcurrent,
+                onEvent: (event) => {
+                    events.push(event.type);
+                    if (event.type === 'fallback') {
+                        result.fallbackReason = event.reason.code + ': ' + event.reason.message;
+                    }
+                    if (event.type === 'committing') {
+                        hooks.committingEvents += 1;
+                        if (spec.abortOnCommitting) {
+                            hooks.abort('abortOnCommitting');
+                        }
+                    }
+                    if (spec.cancelAfterBytes && event.type === 'progress'
+                        && event.bytes >= spec.cancelAfterBytes && !hooks.aborted) {
+                        hooks.abort('cancelAfterBytes');
+                    }
+                    if (spec.cancelAtTotal && event.type === 'progress'
+                        && event.total > 0 && event.bytes === event.total && !hooks.aborted) {
+                        hooks.abort('cancelAtTotal');
+                    }
+                },
+            });
+            result.ok = true;
+            result.mode = answer.mode;
+            result.fallback = answer.fallback;
+            result.bytes = answer.bytes;
+            result.sha256 = answer.sha256;
+        } catch (error) {
+            result.ok = false;
+            result.code = error.code || error.name;
+            result.message = error.message;
+        }
+
+        result.elapsedMs = performance.now() - started;
+        result.events = events;
+        result.writeCalls = hooks.writeCalls;
+        result.closeCalls = hooks.closeCalls;
+        result.abortCalls = hooks.abortCalls;
+        result.committingEvents = hooks.committingEvents;
+        result.streamCalls = hooks.streamCalls;
+        result.cancelTriggered = hooks.aborted;
+        result.cancelReason = hooks.abortReason || null;
+
+        const file = await handle.getFile();
+        result.fileSize = file.size;
+        result.fileSha256 = await fileSha(file);
+        if (spec.sentinel) {
+            const text = await file.slice(0, spec.sentinel.length).text();
+            result.sentinelIntact = text === spec.sentinel;
+        }
+        if (result.ok && spec.sha256) {
+            result.sink = await sinkVerify(file, spec.sha256);
+        }
+        return result;
+    },
+};
+
+document.getElementById('out').textContent = 'harness ready';
+window.__harnessReady = true;
+</script>
+</body>
+</html>

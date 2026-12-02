@@ -1,0 +1,198 @@
+name: CI
+
+# Preview 的回归门禁：静态检查 → 真实 Nginx → 真实浏览器。
+# 全部在 ubuntu-latest 上跑，不连接任何生产服务器。
+
+on:
+  push:
+    branches: [main, Demo]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static:
+    name: 静态检查与脚本自检
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PN_TEST_ROOT: ${{ runner.temp }}/pn-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Python 语法检查
+        run: |
+          python -m py_compile \
+            preview/scripts/build-manifest.py \
+            preview/tests/*.py
+          echo "python ok"
+
+      - name: JavaScript 语法检查
+        run: |
+          # .js 是 ES module，node --check 需要 .mjs 后缀
+          cp preview/site/engine.js /tmp/engine.mjs
+          cp preview/site/app.js /tmp/app.mjs
+          node --check /tmp/engine.mjs
+          node --check /tmp/app.mjs
+          node --check preview/tests/run-tests.mjs
+          node --check preview/tests/test-sha256.mjs
+          python -c "import pathlib,re;html=pathlib.Path('preview/tests/harness.html').read_text(encoding='utf-8');pathlib.Path('/tmp/harness.mjs').write_text(re.search(r'<script type=\"module\">(.*?)</script>',html,re.S).group(1),encoding='utf-8')"
+          node --check /tmp/harness.mjs
+          echo "js ok"
+
+      - name: SHA-256 库校验（已知向量 + 分块一致性）
+        run: node preview/tests/test-sha256.mjs
+
+      - name: Manifest 生成竞态测试
+        run: python preview/tests/test-manifest-identity.py
+
+      - name: Manifest 生成与内容校验
+        run: |
+          mkdir -p /tmp/ci-data
+          head -c 1048576 /dev/urandom > /tmp/ci-data/a.bin
+          printf 'hello\n' > /tmp/ci-data/b.txt
+          printf 'skip me\n' > /tmp/ci-data/notes.part
+          python preview/scripts/build-manifest.py --dir /tmp/ci-data --out /tmp/ci-manifest.json
+          python -c "import json,pathlib;data=json.loads(pathlib.Path('/tmp/ci-manifest.json').read_text(encoding='utf-8'));names=sorted(i['name'] for i in data['files']);assert names==['a.bin','b.txt'],names;assert all(len(i['sha256'])==64 for i in data['files']);assert all(i['url'].startswith('/files/') for i in data['files']);print('manifest ok:',names)"
+
+  nginx:
+    name: Nginx HTTP/HTTPS 验收（A 组）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: static
+    env:
+      PN_TEST_ROOT: ${{ runner.temp }}/pn-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 安装 Nginx
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nginx openssl
+          nginx -v
+
+      - name: 生成测试环境
+        run: python preview/tests/prepare-env.py --root "$PN_TEST_ROOT" --perf-mib 0
+
+      - name: 配置语法检查（生产规则，含 disable_symlinks）
+        run: |
+          nginx -t -p "$PN_TEST_ROOT/nginx/" -c conf/poolnode.test.conf
+          grep -q "disable_symlinks on;" "$PN_TEST_ROOT/nginx/conf/poolnode-locations.test.inc"
+          echo "disable_symlinks 保留"
+
+      - name: 启动 Nginx 并跑 A 组
+        run: |
+          nginx -p "$PN_TEST_ROOT/nginx/" -c conf/poolnode.test.conf
+          sleep 1
+          python preview/tests/test-http.py --base http://127.0.0.1:18080 --data "$PN_TEST_ROOT/data"
+          python preview/tests/test-http.py --base https://127.0.0.1:18443 --data "$PN_TEST_ROOT/data"
+
+      - name: 停止 Nginx 并确认端口释放
+        if: always()
+        run: |
+          nginx -p "$PN_TEST_ROOT/nginx/" -c conf/poolnode.test.conf -s stop || true
+          sleep 1
+          if ss -ltn | grep -qE ":18080|:18443"; then
+            echo "端口未释放"
+            exit 1
+          fi
+
+      - name: 保存 Nginx 日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nginx-logs
+          path: ${{ env.PN_TEST_ROOT }}/nginx/logs/*.log
+          if-no-files-found: ignore
+
+  browser:
+    name: 浏览器回归（单流/多流/回退/取消）
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    needs: static
+    env:
+      PN_TEST_ROOT: ${{ runner.temp }}/pn-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: 安装 Nginx 与 Chromium
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nginx openssl
+          npx --yes playwright@1.49.0 install --with-deps chromium
+
+      - name: 生成测试环境
+        run: python preview/tests/prepare-env.py --root "$PN_TEST_ROOT" --perf-mib 32
+
+      - name: 浏览器测试（服务与用例同一步，避免后台进程被回收）
+        run: |
+          set -e
+          nginx -p "$PN_TEST_ROOT/nginx/" -c conf/poolnode.test.conf
+          python preview/tests/fault-server.py --port 18081 --site "$PN_TEST_ROOT/site" \
+            > "$PN_TEST_ROOT/fault.log" 2>&1 &
+          FAULT_PID=$!
+          trap 'kill $FAULT_PID 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:18081/manifest.json > /dev/null && break
+            sleep 1
+          done
+
+          CHROME=$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux/chrome | head -1)
+          echo "chromium: $CHROME"
+
+          node preview/tests/run-tests.mjs \
+            --nginx http://127.0.0.1:18080 \
+            --fault http://127.0.0.1:18081 \
+            --edge "$CHROME" \
+            --report "$PN_TEST_ROOT/report.json"
+
+          python -c "import json,pathlib,sys;r=json.loads(pathlib.Path('$PN_TEST_ROOT/report.json').read_text(encoding='utf-8'))['results'];f=[i for i in r if not i['pass']];print('browser asserts %d/%d' % (len(r)-len(f),len(r)));[print('FAIL',i['id'],i['title'],i['detail']) for i in f];sys.exit(1 if f else 0)"
+
+      - name: 停止测试服务并确认端口释放
+        if: always()
+        run: |
+          nginx -p "$PN_TEST_ROOT/nginx/" -c conf/poolnode.test.conf -s stop || true
+          pkill -f "fault-server.py --port 18081" || true
+          sleep 1
+          if ss -ltn | grep -qE ":18080|:18081|:18443"; then
+            echo "端口未释放"
+            exit 1
+          fi
+
+      - name: 保存报告与日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-report
+          path: |
+            ${{ env.PN_TEST_ROOT }}/report.json
+            ${{ env.PN_TEST_ROOT }}/fault.log
+            ${{ env.PN_TEST_ROOT }}/nginx/logs/*.log
+          if-no-files-found: ignore
