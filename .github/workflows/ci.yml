@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      PN_TEST_ROOT: ${{ runner.temp }}/pn-test
+      PN_TEST_ROOT: ${{ github.workspace }}/../pn-test
     steps:
       - uses: actions/checkout@v4
 
@@ -75,7 +75,7 @@ jobs:
     timeout-minutes: 10
     needs: static
     env:
-      PN_TEST_ROOT: ${{ runner.temp }}/pn-test
+      PN_TEST_ROOT: ${{ github.workspace }}/../pn-test
     steps:
       - uses: actions/checkout@v4
 
@@ -129,7 +129,7 @@ jobs:
     timeout-minutes: 25
     needs: static
     env:
-      PN_TEST_ROOT: ${{ runner.temp }}/pn-test
+      PN_TEST_ROOT: ${{ github.workspace }}/../pn-test
     steps:
       - uses: actions/checkout@v4
 
