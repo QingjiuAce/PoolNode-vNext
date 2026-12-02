@@ -2,6 +2,10 @@ name: CI
 
 # Preview 的回归门禁：静态检查 → 真实 Nginx → 真实浏览器。
 # 全部在 ubuntu-latest 上跑，不连接任何生产服务器。
+#
+# Action 版本（均为 node24 运行时，需 runner >= 2.327.1，GitHub 托管 runner 满足）：
+#   actions/checkout@v7        actions/setup-python@v7
+#   actions/setup-node@v7      actions/upload-artifact@v7
 
 on:
   push:
@@ -24,15 +28,18 @@ jobs:
     env:
       PN_TEST_ROOT: ${{ github.workspace }}/.pn-test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
+          # v5 起会在存在 packageManager 字段时自动开缓存；本仓库没有 package.json，
+          # 显式关掉，避免将来引入 package.json 时行为突然变化
+          package-manager-cache: false
 
       - name: Python 语法检查
         run: |
@@ -77,9 +84,9 @@ jobs:
     env:
       PN_TEST_ROOT: ${{ github.workspace }}/.pn-test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -117,7 +124,7 @@ jobs:
 
       - name: 保存 Nginx 日志
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nginx-logs
           path: .pn-test/nginx/logs/*.log
@@ -132,15 +139,18 @@ jobs:
       PN_TEST_ROOT: ${{ github.workspace }}/.pn-test
       PN_BROWSER_ARGS: --no-sandbox --disable-dev-shm-usage
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
+          # v5 起会在存在 packageManager 字段时自动开缓存；本仓库没有 package.json，
+          # 显式关掉，避免将来引入 package.json 时行为突然变化
+          package-manager-cache: false
 
       - name: 安装 Nginx 与 Chromium
         run: |
@@ -190,7 +200,7 @@ jobs:
 
       - name: 保存报告与日志
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: browser-report
           path: |
