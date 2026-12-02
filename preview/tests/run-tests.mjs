@@ -101,7 +101,7 @@ class Cdp {
         });
     }
 
-    static async connect(port, timeoutMs = 30000) {
+    static async connect(port, timeoutMs = 45000) {
         const deadline = Date.now() + timeoutMs;
         for (;;) {
             try {
@@ -1222,6 +1222,8 @@ async function main() {
     console.log('[runner] sink on http://127.0.0.1:' + SINK_PORT);
 
     const userDataDir = path.join(os.tmpdir(), 'pn-edge-' + Date.now());
+    // CI 里 Chromium 在受限容器中需要 --no-sandbox 之类参数，本地默认不加
+    const extraArgs = (process.env.PN_BROWSER_ARGS || '').split(/\s+/).filter(Boolean);
     const child = spawn(EDGE, [
         '--headless=new',
         '--remote-debugging-port=' + CDP_PORT,
@@ -1231,6 +1233,7 @@ async function main() {
         '--disable-gpu',
         '--disable-extensions',
         '--window-size=1280,900',
+        ...extraArgs,
         'about:blank',
     ], { stdio: 'ignore' });
 

@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      PN_TEST_ROOT: ${{ github.workspace }}/../pn-test
+      PN_TEST_ROOT: ${{ github.workspace }}/.pn-test
     steps:
       - uses: actions/checkout@v4
 
@@ -75,7 +75,7 @@ jobs:
     timeout-minutes: 10
     needs: static
     env:
-      PN_TEST_ROOT: ${{ github.workspace }}/../pn-test
+      PN_TEST_ROOT: ${{ github.workspace }}/.pn-test
     steps:
       - uses: actions/checkout@v4
 
@@ -120,7 +120,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: nginx-logs
-          path: ${{ env.PN_TEST_ROOT }}/nginx/logs/*.log
+          path: .pn-test/nginx/logs/*.log
           if-no-files-found: ignore
 
   browser:
@@ -129,7 +129,8 @@ jobs:
     timeout-minutes: 25
     needs: static
     env:
-      PN_TEST_ROOT: ${{ github.workspace }}/../pn-test
+      PN_TEST_ROOT: ${{ github.workspace }}/.pn-test
+      PN_BROWSER_ARGS: --no-sandbox --disable-dev-shm-usage
     steps:
       - uses: actions/checkout@v4
 
@@ -157,6 +158,7 @@ jobs:
           python preview/tests/fault-server.py --port 18081 --site "$PN_TEST_ROOT/site" \
             > "$PN_TEST_ROOT/fault.log" 2>&1 &
           FAULT_PID=$!
+          echo "$FAULT_PID" > "$PN_TEST_ROOT/fault.pid"
           trap 'kill $FAULT_PID 2>/dev/null || true' EXIT
 
           for i in $(seq 1 30); do
@@ -179,7 +181,7 @@ jobs:
         if: always()
         run: |
           nginx -p "$PN_TEST_ROOT/nginx/" -c conf/poolnode.test.conf -s stop || true
-          pkill -f "fault-server.py --port 18081" || true
+          if [ -f "$PN_TEST_ROOT/fault.pid" ]; then kill "$(cat "$PN_TEST_ROOT/fault.pid")" 2>/dev/null || true; fi
           sleep 1
           if ss -ltn | grep -qE ":18080|:18081|:18443"; then
             echo "端口未释放"
@@ -192,7 +194,7 @@ jobs:
         with:
           name: browser-report
           path: |
-            ${{ env.PN_TEST_ROOT }}/report.json
-            ${{ env.PN_TEST_ROOT }}/fault.log
-            ${{ env.PN_TEST_ROOT }}/nginx/logs/*.log
+            .pn-test/report.json
+            .pn-test/fault.log
+            .pn-test/nginx/logs/*.log
           if-no-files-found: ignore
